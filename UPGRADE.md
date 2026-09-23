@@ -3,6 +3,27 @@
 Each section lists what changed and what you have to do. If a section says "nothing to do",
 upgrade and move on.
 
+## 2.0.2 → 2.1.0
+
+**Nothing to do.** New optional key, `workers.replicas`: run more than one container for a
+worker name.
+
+```yaml
+workers:
+  replicas: { async: 3 }   # acme-worker-async, acme-worker-async-2, acme-worker-async-3
+```
+
+- A name not listed still runs one container, under the same name as before — no rename.
+- dcd 2.0.x refuses a config that uses it (*unknown field*). Upgrade every machine that
+  deploys the project first.
+- Scaling down needs no cleanup: the next deploy drains every worker by its compose service
+  label and recreates only the new count.
+- A stage cannot delete a key; turn replicas off for one stage with `{ async: 1 }`.
+- Counts run from 1 to 64.
+- `dcd check` now refuses a name listed twice in `workers.provider.static`. Such a config
+  never worked: the second `compose run` hit the name the first one took, after cutover.
+  Delete the duplicate.
+
 ## 2.0.1 → 2.0.2
 
 Worker containers now carry the project name.
