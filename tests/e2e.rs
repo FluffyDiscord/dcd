@@ -709,6 +709,33 @@ fn it_014_the_release_container_survives_compose_reconciliation_and_worker_drain
     );
 }
 
+/// IT-019 (§7.12): `workers.replicas` really runs that many containers from one
+/// compose service, and scaling down removes the surplus — the drain finds workers
+/// by service label, so nothing dcd names has to be remembered.
+#[test]
+#[ignore = "drives real Docker; run with `-- --include-ignored`"]
+fn it_019_worker_replicas_scale_up_and_back_down() {
+    let fx = Fixture::new("replicas");
+    fx.add_compose_service(
+        "  worker:\n    image: nginx:alpine\n    entrypoint: [\"sh\", \"-c\", \"sleep 3600\"]\n",
+    );
+    fx.append_config(&format!(
+        "workers:\n  service: worker\n  provider: {{ static: [async] }}\n  name_prefix: {}-worker-\n  replicas: {{ async: 3 }}\n",
+        fx.project
+    ));
+    let worker = format!("{}-worker-async", fx.project);
+
+    let scaled_up = fx.deploy();
+    assert!(scaled_up.status.success(), "deploy with replicas failed: {}", String::from_utf8_lossy(&scaled_up.stderr));
+    let mut running = fx.running("worker");
+    running.sort();
+    assert_eq!(running, vec![worker.clone(), format!("{worker}-2"), format!("{worker}-3")]);
+
+    let scaled_down = fx.dcd(&["deploy", "it", "--set", "workers.replicas.async=1"]);
+    assert!(scaled_down.status.success(), "scale-down deploy failed: {}", String::from_utf8_lossy(&scaled_down.stderr));
+    assert_eq!(fx.running("worker"), vec![worker], "the surplus replicas must be gone");
+}
+
 /// IT-015 (§7.6): `compose run` forces `restart=no` on a one-off container, so dcd
 /// re-applies the policy the operator declared with `docker update`. Without it the
 /// release simply does not come back after a host reboot — silent until the reboot.
