@@ -398,13 +398,38 @@ fn replicas_is_refused_when_it_cannot_mean_what_it_says() {
         ),
         (
             with_workers("{ static: [mail, mail] }", ""),
-            "'demo-worker-mail' would be created twice",
+            "worker 'mail' is listed twice — remove the duplicate",
+        ),
+        (
+            with_workers("{ static: [mail, mail] }", "  replicas: { mail: 2 }\n"),
+            "worker 'mail' is listed twice — remove the duplicate",
+        ),
+        (
+            with_workers("{ static: [embedding] }", "  replicas: { embedding: 65 }\n"),
+            "workers.replicas.embedding is 65; at most 64",
+        ),
+        (
+            with_workers("{ static: [embedding] }", "  replicas: { embedding: 4294967295 }\n"),
+            "workers.replicas.embedding is 4294967295; at most 64",
         ),
     ];
     for (source, expected) in cases {
         let err = load(&source, Some("prod"), &[], &env()).unwrap_err().to_string();
         assert!(err.contains(expected), "expected {expected:?}, got: {err}");
     }
+
+    let at_the_cap = with_workers("{ static: [embedding] }", "  replicas: { embedding: 64 }\n");
+    let c = load(&at_the_cap, Some("prod"), &[], &env()).unwrap();
+    assert_eq!(workers_of(&c).replica_count("embedding"), 64);
+}
+
+#[test]
+fn the_authoring_schema_bounds_every_replicas_count() {
+    let schema = crate::config::authoring_schema().unwrap();
+    let definitions = schema.get("$defs").unwrap();
+    let counts = &definitions["Workers"]["properties"]["replicas"]["additionalProperties"];
+    assert_eq!(counts["minimum"], 1, "{counts}");
+    assert_eq!(counts["maximum"], 64, "{counts}");
 }
 
 #[test]

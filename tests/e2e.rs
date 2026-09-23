@@ -733,7 +733,10 @@ fn it_019_worker_replicas_scale_up_and_back_down() {
 
     let scaled_down = fx.dcd(&["deploy", "it", "--set", "workers.replicas.async=1"]);
     assert!(scaled_down.status.success(), "scale-down deploy failed: {}", String::from_utf8_lossy(&scaled_down.stderr));
-    assert_eq!(fx.running("worker"), vec![worker], "the surplus replicas must be gone");
+    // `-a`: a stopped `…-2` still holding its name is not "gone"
+    let listing = docker(&["ps", "-a", "--filter", &format!("name=^{worker}"), "--format", "{{.Names}}"]);
+    let existing: Vec<String> = String::from_utf8_lossy(&listing.stdout).lines().map(str::to_string).collect();
+    assert_eq!(existing, vec![worker], "the surplus replicas must be removed, not just stopped");
 }
 
 /// IT-015 (§7.6): `compose run` forces `restart=no` on a one-off container, so dcd

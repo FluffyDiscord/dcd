@@ -1016,10 +1016,13 @@ fn a_replica_count_for_a_name_the_provider_did_not_return_is_a_warning() {
     assert!(!runner.display_calls().iter().any(|c| c.contains("demo-worker-gone")));
 }
 
-/// Discovery is by the compose service label, never by name, so a replica — or a
-/// surplus one left over after its count went down — is drained like any worker.
+/// Scaling `async` from 3 down to 2: the drain (by service label, unchanged by this
+/// feature) removes all three the previous deploy left, and only the new count is
+/// recreated — so the surplus `-3` is gone without any step of its own. The drain
+/// half alone would pass without replicas; the recreate half is what needs them.
+/// IT-019 is the real-Docker proof.
 #[test]
-fn drain_removes_every_replica_the_service_label_finds() {
+fn scaling_down_drains_every_replica_and_recreates_only_the_new_count() {
     let runner = RecordingRunner::new()
         .with_stdout("inspect demo-postgres", "reg:db-1")
         .with_stdout("compose.service=worker", "demo-worker-async\ndemo-worker-async-2\ndemo-worker-async-3")
@@ -1028,7 +1031,8 @@ fn drain_removes_every_replica_the_service_label_finds() {
     let clock = FixedClock(4400);
     let reporter = Reporter::capture(Mode::Plain);
     let interrupt = Interrupt::inert();
-    let mut engine = Engine::new(cfg(), &runner, &fs, &clock, &reporter, &interrupt, State::default(), opts(), model());
+    let cfg = cfg_with_replicas("{ async: 2 }");
+    let mut engine = Engine::new(cfg, &runner, &fs, &clock, &reporter, &interrupt, State::default(), opts(), model());
     engine.deploy().unwrap();
 
     let calls = runner.display_calls();
@@ -1036,6 +1040,19 @@ fn drain_removes_every_replica_the_service_label_finds() {
     for container in ["demo-worker-async", "demo-worker-async-2", "demo-worker-async-3"] {
         assert!(calls.iter().any(|c| c == &format!("docker rm -f {container}")), "{container}");
     }
+
+    let created: Vec<&String> = calls.iter().filter(|c| c.contains(" run -d --name demo-worker-")).collect();
+    assert_eq!(created.len(), 2, "{created:?}");
+    assert!(created.iter().any(|c| c.contains("--name demo-worker-async-2 ")), "{created:?}");
+    assert!(!created.iter().any(|c| c.contains("demo-worker-async-3")), "{created:?}");
+}
+
+#[test]
+fn every_replicas_key_is_reported_when_the_provider_returns_no_names() {
+    let (_, reporter, result) = deploy_workers(cfg_with_replicas("{ async: 2 }"), "");
+    result.unwrap();
+
+    assert!(reporter.lines().iter().any(|line| line.contains("workers.replicas names 'async'")), "{:?}", reporter.lines());
 }
 
 #[test]

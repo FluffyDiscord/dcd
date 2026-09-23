@@ -177,7 +177,7 @@ workers:
                                 # Must not overlap release.container_prefix.
   replicas:                     # containers per worker name   (default: 1 for a name not listed)
     async: 3                    #   runs worker-async, worker-async-2, worker-async-3 — same args.
-                                #   Count ≥ 1; a key must not be in `exclude`, and with `static`
+                                #   Count 1–64; a key must not be in `exclude`, and with `static`
                                 #   must be in the list. Every container name must be unique.
                                 #   A stage cannot delete a key: turn it off with `{ async: 1 }`.
   stop_timeout: 120s            # `docker stop --timeout` when draining   (default: 120s)

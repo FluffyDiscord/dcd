@@ -89,7 +89,7 @@ workers:                   # optional
   service: worker          # ONE compose service; must NOT be release.service
   provider: { command_in_release: '...' }   # or { static: [a, b] }
   name_prefix: 'worker-'   # container naming only (default: {project}-{workers.service}-)
-  replicas: { async: 3 }   # containers per worker name — default 1 for a name not listed
+  replicas: { async: 3 }   # containers per worker name, 1–64 — default 1 for a name not listed
 
 retention: { keep_releases: 1, keep_managed_images: 1, keep_images: {} }
 plugins: [plugins/app.lua] # resolved against THIS FILE's directory; run locally
@@ -189,7 +189,7 @@ is expanded everywhere afterwards, so `{project}-foo` namespaces per stage.
 - `retention.keep_images` keys are **compose service names**; `release.service` is rejected
   there — `keep_releases` bounds it.
 - `workers.provider` needs **either** `static: [...]` **or** `command_in_release: '...'`.
-- `workers.replicas` counts are **at least 1**. Its keys must not be in `workers.exclude`, and
+- `workers.replicas` counts are **1 to 64**. Its keys must not be in `workers.exclude`, and
   with a `static` provider each key must be in the list. With `static`, every container name
   must be unique: `replicas: { embedding: 2 }` makes `…embedding-2`, which a literal
   `embedding-2` worker would collide with. A provider command's names are checked at deploy,
@@ -290,6 +290,8 @@ is expanded everywhere afterwards, so `{project}-foo` namespaces per stage.
 | `workers.service 'X' must not equal release.service` | one service used for both | declare a second compose service (same image is fine) |
 | `workers.name_prefix 'X' overlaps release container prefix` | prefixes collide — the default is `{project}-{workers.service}-`, so `release.service: app` beside `workers.service: app-worker` overlaps | pin a non-overlapping `workers.name_prefix`; `--filter name=` is an unanchored match |
 | `workers.replicas.X is 0, but a worker runs at least one container` | `0` used to switch a worker off | remove the name from `static`, or add it to `workers.exclude` for a provider command |
+| `workers.replicas.X is N; at most 64` | a count above the cap | use 64 or fewer; more consumers than that belong on a second worker name or host |
+| `worker 'X' is listed twice — remove the duplicate` | a name repeated in `workers.provider.static` (or returned twice by a provider command) | delete the duplicate |
 | `workers.replicas names 'X', which workers.exclude drops` | one name both scaled and excluded | remove it from one of the two |
 | `workers.replicas names 'X', which is not in workers.provider.static` | a typo, or a name missing from the static list | fix the key, or add the name to `static` |
 | `worker container 'X' would be created twice, by … and by …` | a replica suffix equals another worker's name (`embedding` ×2 beside `embedding-2`), or a name listed twice | rename one worker, or change its count. From a provider command this fails the `workers` step (exit 4) before any worker starts — fix and `--resume` |

@@ -276,7 +276,22 @@ pub struct Workers {
     pub args: Vec<String>,
     /// Containers per worker name; a name not listed runs one (spec §7.12).
     #[serde(default, deserialize_with = "de_lenient_map")]
+    #[schemars(schema_with = "replicas_schema")]
     pub replicas: IndexMap<String, u32>,
+}
+
+/// The ceiling on `workers.replicas`: `containers()` builds the whole set before
+/// the first `compose run`, so an unbounded count is an unbounded allocation —
+/// `u32::MAX` made `dcd check` take 4 GB and hang.
+pub const MAX_WORKER_REPLICAS: u32 = 64;
+
+/// The derived `u32` schema accepts 0 and 4 billion; the editor should flag both.
+fn replicas_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "description": "containers per worker name; a name not listed runs one",
+        "type": "object",
+        "additionalProperties": { "type": "integer", "minimum": 1, "maximum": MAX_WORKER_REPLICAS }
+    })
 }
 
 /// The prefix v1 gave worker containers, and v2.0's default. `reap_v1_workers`
@@ -307,22 +322,35 @@ impl Workers {
     pub fn containers(&self, project: &str, names: &[String]) -> std::result::Result<Vec<(String, String)>, String> {
         let prefix = self.name_prefix(project);
         let mut containers: Vec<(String, String)> = Vec::new();
-        let mut sources: HashMap<String, String> = HashMap::new();
+        let mut sources: HashMap<String, (&str, u32)> = HashMap::new();
         for name in names {
             for replica in 1..=self.replica_count(name) {
                 let container = replica_container(&prefix, name, replica);
-                let source = describe_replica(name, replica);
-                if let Some(earlier) = sources.insert(container.clone(), source.clone()) {
-                    return Err(format!(
-                        "worker container '{container}' would be created twice, by {earlier} and by {source}: \
-                         rename one of the workers, or change its workers.replicas count"
-                    ));
+                let earlier = sources.insert(container.clone(), (name, replica));
+                if let Some(earlier) = earlier {
+                    return Err(describe_collision(&container, earlier, (name, replica)));
                 }
                 containers.push((container, name.clone()));
             }
         }
         Ok(containers)
     }
+}
+
+/// A name the list carries twice collides with itself; the replicas hint would
+/// send the reader to a count that is not the problem.
+fn describe_collision(container: &str, earlier: (&str, u32), later: (&str, u32)) -> String {
+    let (earlier_name, earlier_replica) = earlier;
+    let (later_name, later_replica) = later;
+    if earlier_name == later_name {
+        return format!("worker '{later_name}' is listed twice — remove the duplicate");
+    }
+    format!(
+        "worker container '{container}' would be created twice, by {} and by {}: \
+         rename one of the workers, or change its workers.replicas count",
+        describe_replica(earlier_name, earlier_replica),
+        describe_replica(later_name, later_replica)
+    )
 }
 
 fn replica_container(prefix: &str, name: &str, replica: u32) -> String {
@@ -1029,6 +1057,11 @@ fn validate_worker_replicas(workers: &Workers, project: &str) -> Result<()> {
             return Err(DcdError::Config(format!(
                 "workers.replicas.{name} is 0, but a worker runs at least one container: to stop running it, \
                  remove it from workers.provider.static, or add it to workers.exclude for a provider command"
+            )));
+        }
+        if *count > MAX_WORKER_REPLICAS {
+            return Err(DcdError::Config(format!(
+                "workers.replicas.{name} is {count}; at most {MAX_WORKER_REPLICAS}"
             )));
         }
         if workers.exclude.contains(name) {

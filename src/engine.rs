@@ -1096,10 +1096,10 @@ impl<'a> Engine<'a> {
             return Ok(Outcome::Skipped);
         };
         let names = self.worker_names(&workers)?;
+        self.warn_unreturned_replicas(&workers, &names);
         if names.is_empty() {
             return Ok(Outcome::Skipped);
         }
-        self.warn_unreturned_replicas(&workers, &names);
         let containers = workers
             .containers(&self.cfg.project, &names)
             .map_err(|message| self.classify(message))?;
@@ -1119,8 +1119,12 @@ impl<'a> Engine<'a> {
     }
 
     /// A provider command's names are only known now, so a `replicas` key it did not
-    /// return cannot be refused at `check` — but it scales nothing, and says so.
+    /// return cannot be refused at `check` — but it scales nothing, and says so. A
+    /// dry-run has no names at all (no black to ask), and already says that instead.
     fn warn_unreturned_replicas(&self, workers: &crate::config::Workers, names: &[String]) {
+        if self.opts.dry_run {
+            return;
+        }
         for name in workers.replicas.keys() {
             if !names.contains(name) {
                 self.reporter.warn(&format!(
