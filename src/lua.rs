@@ -561,6 +561,71 @@ stages: { prod: {} }
         assert_eq!(synced.project, "renamed");
     }
 
+    /// An empty Lua table is ambiguous between a map and a sequence, so an empty
+    /// `workers.replicas` — untouched, or emptied by a plugin — must still read back
+    /// as a map, and a populated one intact.
+    #[test]
+    fn worker_replicas_survive_the_ctx_cfg_round_trip() {
+        let untouched = "ctx.cfg.project = 'renamed'";
+        let emptied = "ctx.cfg.workers.replicas = {}";
+        for (replicas, body, expected) in [("{}", untouched, 0), ("{ async: 3 }", untouched, 1), ("{ async: 3 }", emptied, 0)] {
+            let src = format!(
+                r#"
+version: 2
+project: demo
+compose: {{ files: [c.yml] }}
+release:
+  service: app
+  container_prefix: demo-app
+  healthcheck: {{ exec_in: x, cmd: 'curl {{container}}' }}
+cutover: {{ service: x, backend_port: 80, reload: {{ exec_in: x, cmd: 'r' }} }}
+workers:
+  service: worker
+  provider: {{ command_in_release: 'list' }}
+  replicas: {replicas}
+stages: {{ prod: {{}} }}
+"#
+            );
+            let config = crate::config::load(&src, Some("prod"), &[], &Map::new()).unwrap();
+            let plugin = format!("configure(function(ctx) {body} end)");
+            let host = LuaHost::load(&config, &[("p".into(), plugin)]).unwrap();
+            host.refresh(&config, &stage()).unwrap();
+            host.fire(&FakeHost::default(), "configure").unwrap();
+
+            let synced = crate::config::from_lua_value(host.read_cfg().unwrap(), "prod")
+                .unwrap_or_else(|e| panic!("replicas {replicas} after `{body}` must round-trip: {e}"));
+
+            let workers = synced.workers.unwrap();
+            assert_eq!(workers.replicas.len(), expected, "{replicas} after `{body}`");
+        }
+    }
+
+    #[test]
+    fn a_plugin_setting_zero_replicas_is_refused_on_read_back() {
+        let src = r#"
+version: 2
+project: demo
+compose: { files: [c.yml] }
+release:
+  service: app
+  container_prefix: demo-app
+  healthcheck: { exec_in: x, cmd: 'curl {container}' }
+cutover: { service: x, backend_port: 80, reload: { exec_in: x, cmd: 'r' } }
+workers:
+  service: worker
+  provider: { command_in_release: 'list' }
+stages: { prod: {} }
+"#;
+        let config = crate::config::load(src, Some("prod"), &[], &Map::new()).unwrap();
+        let plugin = "configure(function(ctx) ctx.cfg.workers.replicas = { async = 0 } end)";
+        let host = LuaHost::load(&config, &[("p".into(), plugin.into())]).unwrap();
+        host.refresh(&config, &stage()).unwrap();
+        host.fire(&FakeHost::default(), "configure").unwrap();
+
+        let err = crate::config::from_lua_value(host.read_cfg().unwrap(), "prod").unwrap_err();
+        assert!(err.to_string().contains("workers.replicas.async is 0"), "{err}");
+    }
+
     #[test]
     fn state_mutation_in_hook_flows_back() {
         let plugin = r#"

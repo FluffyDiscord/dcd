@@ -328,6 +328,104 @@ fn worker_and_release_name_prefixes_may_not_overlap() {
     assert!(err.contains("overlaps release container prefix"), "got: {err}");
 }
 
+fn with_workers(provider: &str, extra: &str) -> String {
+    sample().replace(
+        "  provider: { command_in_release: 'list-transports' }\n",
+        &format!("  provider: {provider}\n{extra}"),
+    )
+}
+
+fn workers_of(config: &Config) -> &Workers {
+    config.workers.as_ref().unwrap()
+}
+
+#[test]
+fn a_worker_name_without_replicas_runs_one_container_under_its_old_name() {
+    let c = load(sample(), Some("prod"), &[], &env()).unwrap();
+    let workers = workers_of(&c);
+    assert!(workers.replicas.is_empty());
+    assert_eq!(workers.replica_count("async"), 1);
+
+    let names = vec!["async".to_string()];
+    let containers = workers.containers(&c.project, &names).unwrap();
+    assert_eq!(containers, vec![("demo-worker-async".to_string(), "async".to_string())]);
+
+    // the shape an empty Lua table can read back as
+    let empty_sequence = with_workers("{ command_in_release: 'list' }", "  replicas: []\n");
+    let c = load(&empty_sequence, Some("prod"), &[], &env()).unwrap();
+    assert!(workers_of(&c).replicas.is_empty());
+}
+
+#[test]
+fn replicas_after_the_first_take_compose_style_suffixes() {
+    let source = with_workers("{ static: [embedding, mail] }", "  replicas: { embedding: 3 }\n");
+    let c = load(&source, Some("prod"), &[], &env()).unwrap();
+    let workers = workers_of(&c);
+    let names = workers.provider.static_list().unwrap().clone();
+
+    let containers = workers.containers(&c.project, &names).unwrap();
+
+    let expected: Vec<(String, String)> = [
+        ("demo-worker-embedding", "embedding"),
+        ("demo-worker-embedding-2", "embedding"),
+        ("demo-worker-embedding-3", "embedding"),
+        ("demo-worker-mail", "mail"),
+    ]
+    .iter()
+    .map(|(container, name)| (container.to_string(), name.to_string()))
+    .collect();
+    assert_eq!(containers, expected);
+}
+
+#[test]
+fn replicas_is_refused_when_it_cannot_mean_what_it_says() {
+    let cases = [
+        (
+            with_workers("{ static: [embedding] }", "  replicas: { embedding: 0 }\n"),
+            "workers.replicas.embedding is 0",
+        ),
+        (
+            with_workers("{ static: [embedding] }", "  replicas: { mail: 2 }\n"),
+            "'mail', which is not in workers.provider.static",
+        ),
+        (
+            with_workers("{ command_in_release: 'list' }", "  exclude: [failed]\n  replicas: { failed: 2 }\n"),
+            "'failed', which workers.exclude drops",
+        ),
+        (
+            with_workers("{ static: [embedding, embedding-2] }", "  replicas: { embedding: 2 }\n"),
+            "'demo-worker-embedding-2' would be created twice, by replica 2 of worker 'embedding' and by worker 'embedding-2'",
+        ),
+        (
+            with_workers("{ static: [mail, mail] }", ""),
+            "'demo-worker-mail' would be created twice",
+        ),
+    ];
+    for (source, expected) in cases {
+        let err = load(&source, Some("prod"), &[], &env()).unwrap_err().to_string();
+        assert!(err.contains(expected), "expected {expected:?}, got: {err}");
+    }
+}
+
+#[test]
+fn a_provider_command_may_scale_names_check_cannot_see_yet() {
+    let source = with_workers("{ command_in_release: 'list' }", "  replicas: { async: 2 }\n");
+    let c = load(&source, Some("prod"), &[], &env()).unwrap();
+    assert_eq!(workers_of(&c).replica_count("async"), 2);
+}
+
+/// A stage override deep-merges maps and cannot delete a key, so turning replicas
+/// off for one stage is written `{ name: 1 }`.
+#[test]
+fn a_stage_turns_replicas_off_by_setting_the_count_to_one() {
+    let source = with_workers("{ static: [embedding] }", "  replicas: { embedding: 3 }\n")
+        .replace("    host: beta.host\n", "    host: beta.host\n    workers: { replicas: { embedding: 1 } }\n");
+    let beta = load(&source, Some("beta"), &[], &env()).unwrap();
+    assert_eq!(workers_of(&beta).replica_count("embedding"), 1);
+    let prod = load(&source, Some("prod"), &[], &env()).unwrap();
+    assert_eq!(workers_of(&prod).replica_count("embedding"), 3);
+}
+
 #[test]
 fn ambiguous_and_missing_stage_errors() {
     let ambiguous = load(sample(), None, &[], &env()).unwrap_err();

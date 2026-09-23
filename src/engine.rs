@@ -1099,17 +1099,35 @@ impl<'a> Engine<'a> {
         if names.is_empty() {
             return Ok(Outcome::Skipped);
         }
+        self.warn_unreturned_replicas(&workers, &names);
+        let containers = workers
+            .containers(&self.cfg.project, &names)
+            .map_err(|message| self.classify(message))?;
         let env_keys = self.release_env_keys()?;
-        let name_prefix = workers.name_prefix(&self.cfg.project);
-        for name in &names {
-            let container = format!("{name_prefix}{name}");
+        for (container, name) in &containers {
             let argv = self
                 .docker()
-                .run_worker(&container, &workers.service, name, &workers.args, &env_keys);
+                .run_worker(container, &workers.service, name, &workers.args, &env_keys);
             self.exec_env(&argv, Access::Mutate, self.compose_overlay())?;
-            self.apply_restart_policy(&workers.service.clone(), &container)?;
+            self.apply_restart_policy(&workers.service.clone(), container)?;
         }
-        Ok(Outcome::Done(Some(format!("{} worker(s)", names.len()))))
+        Ok(Outcome::Done(Some(format!(
+            "{} container(s) for {} worker(s)",
+            containers.len(),
+            names.len()
+        ))))
+    }
+
+    /// A provider command's names are only known now, so a `replicas` key it did not
+    /// return cannot be refused at `check` — but it scales nothing, and says so.
+    fn warn_unreturned_replicas(&self, workers: &crate::config::Workers, names: &[String]) {
+        for name in workers.replicas.keys() {
+            if !names.contains(name) {
+                self.reporter.warn(&format!(
+                    "workers.replicas names '{name}', which the worker provider did not return: it runs no container"
+                ));
+            }
+        }
     }
 
     fn finalize(&mut self) -> Result<Outcome> {

@@ -274,6 +274,9 @@ pub struct Workers {
     /// Appended after each worker name on the `compose run` argv.
     #[serde(default)]
     pub args: Vec<String>,
+    /// Containers per worker name; a name not listed runs one (spec §7.12).
+    #[serde(default, deserialize_with = "de_lenient_map")]
+    pub replicas: IndexMap<String, u32>,
 }
 
 /// The prefix v1 gave worker containers, and v2.0's default. `reap_v1_workers`
@@ -290,6 +293,50 @@ impl Workers {
             None => format!("{project}-{}-", self.service),
         }
     }
+
+    pub fn replica_count(&self, name: &str) -> u32 {
+        self.replicas.get(name).copied().unwrap_or(1)
+    }
+
+    /// Every `(container, worker name)` the `workers` step runs for `names`, in run
+    /// order. Replica 1 keeps `{name_prefix}{name}`, so an install that never set
+    /// `replicas` sees no rename; replica i ≥ 2 is `{name_prefix}{name}-{i}`,
+    /// compose's own replica suffix. Two sources landing on one container name are
+    /// refused here, before the first `compose run`: the step runs after `drain:red`,
+    /// so a collision found midway would leave a partial worker set.
+    pub fn containers(&self, project: &str, names: &[String]) -> std::result::Result<Vec<(String, String)>, String> {
+        let prefix = self.name_prefix(project);
+        let mut containers: Vec<(String, String)> = Vec::new();
+        let mut sources: HashMap<String, String> = HashMap::new();
+        for name in names {
+            for replica in 1..=self.replica_count(name) {
+                let container = replica_container(&prefix, name, replica);
+                let source = describe_replica(name, replica);
+                if let Some(earlier) = sources.insert(container.clone(), source.clone()) {
+                    return Err(format!(
+                        "worker container '{container}' would be created twice, by {earlier} and by {source}: \
+                         rename one of the workers, or change its workers.replicas count"
+                    ));
+                }
+                containers.push((container, name.clone()));
+            }
+        }
+        Ok(containers)
+    }
+}
+
+fn replica_container(prefix: &str, name: &str, replica: u32) -> String {
+    if replica == 1 {
+        return format!("{prefix}{name}");
+    }
+    format!("{prefix}{name}-{replica}")
+}
+
+fn describe_replica(name: &str, replica: u32) -> String {
+    if replica == 1 {
+        return format!("worker '{name}'");
+    }
+    format!("replica {replica} of worker '{name}'")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -969,6 +1016,40 @@ fn validate_worker_rules(config: &Config) -> Result<()> {
         )));
     }
 
+    validate_worker_replicas(workers, &config.project)
+}
+
+/// A `replicas` key is data, not a field, so a key that names no worker would
+/// validate clean and scale nothing. With a `static` provider the whole container
+/// set is known here, so a name collision is a `dcd check` error rather than a
+/// post-cutover one.
+fn validate_worker_replicas(workers: &Workers, project: &str) -> Result<()> {
+    for (name, count) in &workers.replicas {
+        if *count == 0 {
+            return Err(DcdError::Config(format!(
+                "workers.replicas.{name} is 0, but a worker runs at least one container: to stop running it, \
+                 remove it from workers.provider.static, or add it to workers.exclude for a provider command"
+            )));
+        }
+        if workers.exclude.contains(name) {
+            return Err(DcdError::Config(format!(
+                "workers.replicas names '{name}', which workers.exclude drops: remove one of the two"
+            )));
+        }
+    }
+
+    let Some(static_names) = workers.provider.static_list() else {
+        return Ok(());
+    };
+    for name in workers.replicas.keys() {
+        if !static_names.contains(name) {
+            return Err(DcdError::Config(format!(
+                "workers.replicas names '{name}', which is not in workers.provider.static (known: {})",
+                static_names.join(", ")
+            )));
+        }
+    }
+    workers.containers(project, static_names).map_err(DcdError::Config)?;
     Ok(())
 }
 

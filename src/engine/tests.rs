@@ -955,6 +955,89 @@ fn worker_creation_carries_the_compose_env_overlay() {
     assert!(calls.iter().any(|c| c == "docker update --restart unless-stopped demo-worker-async"));
 }
 
+fn cfg_with_replicas(replicas: &str) -> config::Config {
+    let source = cfg_src().replace(
+        "  provider: { command_in_release: 'list-transports' }\n",
+        &format!("  provider: {{ command_in_release: 'list-transports' }}\n  replicas: {replicas}\n"),
+    );
+    config::load(&source, Some("prod"), &[], &HashMap::new()).unwrap()
+}
+
+fn deploy_workers(cfg: config::Config, transports: &str) -> (RecordingRunner, Reporter, Result<()>) {
+    let runner = RecordingRunner::new()
+        .with_stdout("inspect demo-postgres", "reg:db-1")
+        .with_stdout("list-transports", transports);
+    let fs = MemoryFs::new();
+    let clock = FixedClock(4300);
+    let reporter = Reporter::capture(Mode::Plain);
+    let interrupt = Interrupt::inert();
+    let result = {
+        let mut engine = Engine::new(cfg, &runner, &fs, &clock, &reporter, &interrupt, State::default(), opts(), model());
+        engine.deploy()
+    };
+    (runner, reporter, result)
+}
+
+#[test]
+fn each_replica_is_one_more_container_with_the_same_argv() {
+    let (runner, reporter, result) = deploy_workers(cfg_with_replicas("{ async: 3 }"), "async\nscheduler");
+    result.unwrap();
+
+    let calls = runner.display_calls();
+    let compose = "docker compose -p demo --env-file /dev/null -f base.yml -f dcd-image-override.prod.yml";
+    for container in ["demo-worker-async", "demo-worker-async-2", "demo-worker-async-3"] {
+        assert!(calls.iter().any(|c| c == &format!("{compose} run -d --name {container} --no-deps worker async")), "{container}: {calls:?}");
+        assert!(calls.iter().any(|c| c == &format!("docker update --restart unless-stopped {container}")), "{container}");
+    }
+    // a name the map does not list keeps its single container
+    assert!(calls.iter().any(|c| c == &format!("{compose} run -d --name demo-worker-scheduler --no-deps worker scheduler")));
+    assert!(!calls.iter().any(|c| c.contains("demo-worker-scheduler-2")));
+
+    assert!(reporter.lines().iter().any(|line| line.contains("4 container(s) for 2 worker(s)")), "{:?}", reporter.lines());
+}
+
+#[test]
+fn a_container_name_collision_is_refused_before_any_worker_starts() {
+    let (runner, _, result) = deploy_workers(cfg_with_replicas("{ async: 2 }"), "async\nasync-2");
+    let err = result.unwrap_err();
+
+    assert_eq!(err.exit_code(), 4, "past cutover: black is live");
+    let message = err.to_string();
+    assert!(message.contains("by replica 2 of worker 'async' and by worker 'async-2'"), "{message}");
+    assert!(!runner.display_calls().iter().any(|c| c.contains("run -d --name demo-worker-")), "no partial worker set");
+}
+
+#[test]
+fn a_replica_count_for_a_name_the_provider_did_not_return_is_a_warning() {
+    let (runner, reporter, result) = deploy_workers(cfg_with_replicas("{ gone: 2 }"), "async");
+    result.unwrap();
+
+    assert!(reporter.lines().iter().any(|line| line.contains("workers.replicas names 'gone'")), "{:?}", reporter.lines());
+    assert!(!runner.display_calls().iter().any(|c| c.contains("demo-worker-gone")));
+}
+
+/// Discovery is by the compose service label, never by name, so a replica — or a
+/// surplus one left over after its count went down — is drained like any worker.
+#[test]
+fn drain_removes_every_replica_the_service_label_finds() {
+    let runner = RecordingRunner::new()
+        .with_stdout("inspect demo-postgres", "reg:db-1")
+        .with_stdout("compose.service=worker", "demo-worker-async\ndemo-worker-async-2\ndemo-worker-async-3")
+        .with_stdout("list-transports", "async");
+    let fs = MemoryFs::new();
+    let clock = FixedClock(4400);
+    let reporter = Reporter::capture(Mode::Plain);
+    let interrupt = Interrupt::inert();
+    let mut engine = Engine::new(cfg(), &runner, &fs, &clock, &reporter, &interrupt, State::default(), opts(), model());
+    engine.deploy().unwrap();
+
+    let calls = runner.display_calls();
+    assert!(calls.iter().any(|c| c == "docker stop --signal SIGTERM --timeout 120 demo-worker-async demo-worker-async-2 demo-worker-async-3"), "{calls:?}");
+    for container in ["demo-worker-async", "demo-worker-async-2", "demo-worker-async-3"] {
+        assert!(calls.iter().any(|c| c == &format!("docker rm -f {container}")), "{container}");
+    }
+}
+
 #[test]
 fn rollback_warns_when_recorded_env_keys_drift_from_the_chain() {
     // TC-037: recorded [DB_URL, TZ] vs current chain delivering [NEW_KEY, TZ].

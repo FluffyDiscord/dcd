@@ -214,8 +214,10 @@ impl<'a> Docker<'a> {
         Argv::of(["docker", "update", "--restart", policy, container])
     }
 
-    /// One container per worker name, from ONE compose service (spec §7.12).
-    /// Trailing words override the service's `command`, keeping its entrypoint.
+    /// One worker container (one replica of one worker name), from ONE compose
+    /// service (spec §7.12); every replica of a name gets this same argv but its
+    /// container name. Trailing words override the service's `command`, keeping
+    /// its entrypoint.
     pub fn run_worker(&self, container: &str, service: &str, name: &str, extra_args: &[String], env_keys: &[String]) -> Argv {
         let mut args = vec![
             "run".to_string(),
