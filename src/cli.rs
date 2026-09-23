@@ -1317,6 +1317,7 @@ cutover:
 # workers:
 #   service: worker
 #   provider: { static: [default] }
+#   replicas: { default: 2 }      # containers per name (default: 1)
 
 stages:
   prod:

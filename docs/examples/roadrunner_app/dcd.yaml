@@ -53,7 +53,7 @@ services:
   valkey: { recreate: never }
 
 # Worker names come from the running app; dcd runs one container per name from the
-# `worker` compose service.
+# `worker` compose service (more for a name listed under `replicas:`).
 workers:
   service: worker
   provider:

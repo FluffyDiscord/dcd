@@ -140,7 +140,7 @@ else is an error at load.
 | `cutover` | Write the new container into the upstream file and reload the router. **Past this point there is no automatic way back.** |
 | `drain:red` | Drain and remove the old app container, then the old workers. |
 | `migrate:after` | Run the post-deploy migration inside the new container. Make it idempotent — `--resume` can run it again. |
-| `workers` | Work out the worker names, then start one container per name. |
+| `workers` | Work out the worker names, then start one container per name — or `workers.replicas` of them. |
 | `finalize` | Mark the release active, save the state file, and remove images past the retention counts. |
 
 `configure` is not a step — register it with `configure(fn)`. A `task()` is not one either;

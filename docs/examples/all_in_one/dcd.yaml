@@ -158,8 +158,8 @@ services:                                      # default: {} (none)
 
 
 # ── workers: background queue consumers ──────────────────────────────────────
-# Optional. dcd discovers the worker set and runs ONE container per name from a
-# SINGLE compose service — no generated compose file.
+# Optional. dcd discovers the worker set and runs one container per name (more
+# with `replicas`) from a SINGLE compose service — no generated compose file.
 
 workers:
   service: worker               # ONE compose service. MUST NOT be release.service: discovery is by
@@ -175,6 +175,11 @@ workers:
   name_prefix: 'worker-'        # container naming ONLY, never discovery
                                 # (default: {project}-{workers.service}-)
                                 # Must not overlap release.container_prefix.
+  replicas:                     # containers per worker name   (default: 1 for a name not listed)
+    async: 3                    #   runs worker-async, worker-async-2, worker-async-3 — same args.
+                                #   Count ≥ 1; a key must not be in `exclude`, and with `static`
+                                #   must be in the list. Every container name must be unique.
+                                #   A stage cannot delete a key: turn it off with `{ async: 1 }`.
   stop_timeout: 120s            # `docker stop --timeout` when draining   (default: 120s)
   stop_signal: SIGTERM          # `docker stop --signal`                  (default: SIGTERM)
 

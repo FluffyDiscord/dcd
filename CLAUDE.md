@@ -73,7 +73,8 @@ since a field reference that resolves for only one stage is half a field referen
 
 - Side effects go through the effects seam only — never raw `std::process` / `std::fs` in the
   engine or recipe.
-- One app container per release. There is no replica/scale knob yet.
+- One APP container per release; the app has no replica/scale knob. Workers scale per name
+  via `workers.replicas` (replica 1 is `{prefix}{name}`, replica i ≥ 2 `{prefix}{name}-{i}`).
 - **No secret redaction** (intentionally removed). Env values are never printed or written:
   - Secrets come from the Symfony-style dotenv chain (`src/dotenv/`, spec §5.2) and reach
     containers as bare `-e KEY`, values riding a document on ssh **stdin**. dcd writes no env file.

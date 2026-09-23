@@ -89,6 +89,7 @@ workers:                   # optional
   service: worker          # ONE compose service; must NOT be release.service
   provider: { command_in_release: '...' }   # or { static: [a, b] }
   name_prefix: 'worker-'   # container naming only (default: {project}-{workers.service}-)
+  replicas: { async: 3 }   # containers per worker name — default 1 for a name not listed
 
 retention: { keep_releases: 1, keep_managed_images: 1, keep_images: {} }
 plugins: [plugins/app.lua] # resolved against THIS FILE's directory; run locally
@@ -188,6 +189,13 @@ is expanded everywhere afterwards, so `{project}-foo` namespaces per stage.
 - `retention.keep_images` keys are **compose service names**; `release.service` is rejected
   there — `keep_releases` bounds it.
 - `workers.provider` needs **either** `static: [...]` **or** `command_in_release: '...'`.
+- `workers.replicas` counts are **at least 1**. Its keys must not be in `workers.exclude`, and
+  with a `static` provider each key must be in the list. With `static`, every container name
+  must be unique: `replicas: { embedding: 2 }` makes `…embedding-2`, which a literal
+  `embedding-2` worker would collide with. A provider command's names are checked at deploy,
+  before the first worker starts; a key it did not return is a warning.
+- A stage override **cannot delete** a `replicas` key (maps merge). Turn one off per stage
+  with `{ name: 1 }`.
 - `ssh:` (and `--ssh`) must not start with `-` — ssh would read it as an option, and
   `-oProxyCommand=` runs on the deploying machine.
 - Every **`hooks:` key** is `before_<step>` / `after_<step>` over the §2 step list, `:` written
@@ -232,7 +240,10 @@ is expanded everywhere afterwards, so `{project}-foo` namespaces per stage.
 - **The router must bind-mount the upstream file.** dcd writes
   `{deploy_root}/{cutover.upstream_file}` on the target; only the compose file can put it inside
   the router container.
-- **One app container** per release. No replica/scale knob yet.
+- **One app container** per release; the app has no replica knob. Workers do:
+  `workers.replicas: { async: 3 }` runs `…async`, `…async-2`, `…async-3`, each with the same
+  arguments. Scaling down removes the surplus on the next deploy (drain finds workers by
+  service label, not name).
 - **`recreate`** decides side-container churn: `on-image-change` (default), `always`, `never`.
   Use `never` for anything whose image is pinned in compose.
 - **`--image <service>=<ref>`** is the CI override; it pins that service's image in a generated
@@ -278,6 +289,11 @@ is expanded everywhere afterwards, so `{project}-foo` namespaces per stage.
 | `release service 'X' has no health gate` | the release has no gate at all | add `healthcheck:` to the compose service, or set `release.healthcheck` |
 | `workers.service 'X' must not equal release.service` | one service used for both | declare a second compose service (same image is fine) |
 | `workers.name_prefix 'X' overlaps release container prefix` | prefixes collide — the default is `{project}-{workers.service}-`, so `release.service: app` beside `workers.service: app-worker` overlaps | pin a non-overlapping `workers.name_prefix`; `--filter name=` is an unanchored match |
+| `workers.replicas.X is 0, but a worker runs at least one container` | `0` used to switch a worker off | remove the name from `static`, or add it to `workers.exclude` for a provider command |
+| `workers.replicas names 'X', which workers.exclude drops` | one name both scaled and excluded | remove it from one of the two |
+| `workers.replicas names 'X', which is not in workers.provider.static` | a typo, or a name missing from the static list | fix the key, or add the name to `static` |
+| `worker container 'X' would be created twice, by … and by …` | a replica suffix equals another worker's name (`embedding` ×2 beside `embedding-2`), or a name listed twice | rename one worker, or change its count. From a provider command this fails the `workers` step (exit 4) before any worker starts — fix and `--resume` |
+| `workers.replicas names 'X', which the worker provider did not return` (a deploy warning) | the provider command no longer lists that name | drop the key, or fix the provider |
 | `release.healthcheck.cmd must reference {container}` | hardcoded host/alias in the probe | use `http://{container}:<port>/…` |
 | `flock is required on the target` / `base64 is required…` | a minimal target image without them | install `util-linux` / `coreutils` (busybox provides both) |
 | `state has more than one cutover_pending release` | corrupt state | `dcd unlock <stage>` accepts the newest and demotes the rest |

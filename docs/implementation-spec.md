@@ -196,8 +196,8 @@ benefit*, not as a deploy-time budget: over a real link both figures grow by at
 least one RTT and the unmultiplexed one grows by several (TCP handshake plus key
 exchange), so loopback is the conservative case for the multiplexing argument and
 an unreliable basis for absolute estimates. A deploy issues roughly
-`12 + |services| + 3×|workers|` commands (~70 for the worked example: 4 services,
-10 workers).
+`12 + |services| + 3×|worker containers|` commands (~70 for the worked example: 4
+services, 10 workers, no replicas).
 
 **The master is never torn down explicitly.** `ControlPath` is `%C`, which hashes `%l%h%p%r` and nothing process-specific, so every dcd run on one runner to one `user@host` shares a single master. `ssh -O exit` asks that master to exit and takes **every session multiplexed over it** with it — so `dcd status` could kill a concurrent `dcd deploy` mid-cutover, and the read-only commands take no stage lock to prevent it. `ControlPersist` = 60 reaps the socket instead.
 
@@ -270,7 +270,7 @@ to <target> lost after <step>; the target's state may lag — run dcd status <st
 | 9 | `cutover` | capture upstream → write black backend → reload; on reload≠0 restore + abort; on reload=0 **record `cutover_pending`** | **← boundary** |
 | 10 | `drain:red` | reap running app containers except the new black (`release.drain` + `rm`); drain old workers unless `drained` | post-cutover |
 | 11 | `migrate:after` | run `release.migrate.after` via `docker exec` in black | post-cutover |
-| 12 | `workers` | regenerate workers compose; scoped `compose up -d worker-…` | post-cutover |
+| 12 | `workers` | resolve names; `compose run -d` one container per name × `workers.replicas` (§7.12) | post-cutover |
 | 13 | `finalize` | flip `cutover_pending`→`active`, advance `current`, apply retention + image GC | post-cutover |
 
 Tasks 5, 11, 12 are **skipped** (logged) when their config is absent.
@@ -428,6 +428,7 @@ workers:
   stop_signal: SIGTERM                 # default; `docker stop --signal`. baked into a `compose run`
   exclude: [failed]                    # names dropped from whatever the provider returns  (default: none)
   args: ['--memory-limit=256M']        # appended after the service name for every worker  (default: none)
+  replicas: { async: 3 }               # containers per worker name (default: 1 for a name not listed; §7.12)
 
 retention: { keep_releases: 1, keep_managed_images: 1, keep_images: {} }   # keyed by SERVICE name (§5.4)
 
@@ -470,6 +471,7 @@ stages:
 | the release service must declare a compose `healthcheck:`, or `release.healthcheck` must be set | otherwise the cutover has no gate (§7.7) |
 | `directories[].path` must be relative and contain no `..` | it is interpolated into a root-equivalent `chown` inside a container mounting `deploy_root` (§7.1) |
 | `workers.name_prefix` must not be a prefix of `release.container_prefix`, or vice versa | `docker ps --filter name=` is an unanchored regex; overlapping prefixes make the orphan reaper and `drain:red` sweep each other's containers |
+| every `workers.replicas` count is ≥ 1; no key is in `workers.exclude`; with a `static` provider every key is in the list and every container name (§7.12) is unique | a key is data, so a stray one would scale nothing and say nothing; `0` is not "off" — removing the name (or excluding it) is. With `static` the whole container set is known at `check`, so a collision (`embedding` ×2 beside a literal `embedding-2`, or a name listed twice) fails there rather than post-cutover. Validated in `validate_worker_rules`, so a plugin's `ctx.cfg` read-back is held to it too |
 | exactly one of `release.service` / `release.run` | two creation paths would be two chances to diverge from the red-black invariants |
 | `healthcheck.cmd` (escape-hatch form) must reference `{container}` | red and black share the network alias; the alias resolves to red → false-positive health |
 | `retention.keep_images` keys must be services dcd manages, and must not name `release.service` | `keep_releases` is the knob that bounds the app |
@@ -906,10 +908,13 @@ unless an action explicitly asks for `sh -c`.
 
 ### 7.12 `workers`
 - Names: `provider.static`, or run `provider.command_in_release` in the black *(Mutate; in `--dry-run` there is no black, so it emits `⚠ worker set is dynamic; not resolvable in dry-run`)*, split stdout into non-empty lines, filter names containing `.` and any in `workers.exclude`.
-- For each name: `compose run -d --name {name_prefix}{name} --no-deps {-e KEY…} {workers.service} {name} {workers.args…}` *(Mutate)*, then `docker update --restart={restart}`. Per-worker arguments are appended after the service name (compose's `[COMMAND] [ARGS…]`), so the v1 `{name}` template token becomes a plain argument list — **verified**: entrypoint is preserved and the service's `command` is overridden.
+- **Replicas.** Each name runs `workers.replicas[name]` containers (default 1). Replica 1 is `{name_prefix}{name}` — today's name, so an install that never sets `replicas` sees no churn; replica i ≥ 2 is `{name_prefix}{name}-{i}`, compose's own `-{n}` replica suffix. Every replica of a name gets the identical argv but its `--name`.
+- **Uniqueness, before the first `run`.** The step builds the full `(container, name)` list first and refuses a container name produced twice, naming both sources (`replica 2 of worker 'embedding'` and `worker 'embedding-2'`). It runs after `drain:red`, so a collision found by `compose run` midway would leave a partial worker set; refused up front it is a clean exit `4` with the previous generation already drained, fixed and `--resume`d. A `static` provider's set is checked the same way at `check` (§5.1). A `replicas` key a provider command did not return is a warning — it scales nothing. In `--dry-run` the dynamic set is unknown, so `replicas` is not evaluated either.
+- For each container: `compose run -d --name {container} --no-deps {-e KEY…} {workers.service} {name} {workers.args…}` *(Mutate)*, then `docker update --restart={restart}`. Per-worker arguments are appended after the service name (compose's `[COMMAND] [ARGS…]`), so the v1 `{name}` template token becomes a plain argument list — **verified**: entrypoint is preserved and the service's `command` is overridden.
+- **Scaling down needs no step of its own.** Drain (§7.9) discovers by service label, never by name, so a surplus `…-3` is drained and removed with the rest and simply not recreated. Rollback, `v1` reap and orphan handling are unchanged for the same reason.
 - **`workers.compose_file` and its renderer are deleted.** N containers now come from ONE compose service definition, so dcd no longer generates, uploads, or `-f`s a workers file.
 - `stop_signal` and `stop_timeout` stay dcd keys (there is no `stop_grace_period` in v2 — `stop_timeout` is the one name for that concept): compose's equivalents are *stop-time options*, not container config, and are **not** baked into a `compose run` container (verified: `.Config.StopSignal` and `.Config.StopTimeout` are empty). dcd applies them at `docker stop`.
-- **Cost, stated:** this is N invocations where v1 issued one batched `compose up -d w1 w2 w3`, each carrying its own env document on stdin. For 10 workers that is roughly +20 round trips on a ~70-command deploy — at least one RTT each on top of the ~28 ms local cost (§2.7), and the reason `sync`+multiplexing are mandatory rather than optional.
+- **Cost, stated:** this is N invocations where v1 issued one batched `compose up -d w1 w2 w3`, each carrying its own env document on stdin. For 10 workers that is roughly +20 round trips on a ~70-command deploy — at least one RTT each on top of the ~28 ms local cost (§2.7), and the reason `sync`+multiplexing are mandatory rather than optional. N counts containers, not names: every replica is one more `compose run` (an ssh round trip carrying its own env document on stdin) plus its `docker update`.
 
 ### 7.13 `finalize`
 - Apply the §4.3 finalize transition — flip the `cutover_pending` release → `active`, reconcile prior statuses, set `current = black` — then write `dcd-state.json` (mode `0600`, atomically, §2.3).
