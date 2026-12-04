@@ -258,7 +258,7 @@ fn dry_run_executes_no_mutations() {
 
 #[test]
 fn rollback_deploys_previous_image_without_migrations() {
-    let cfg = cfg();
+    let cfg = cfg_with_after_migrate_cron();
     let runner = RecordingRunner::new()
         .with_stdout("inspect demo-postgres", "reg:db-1")
         .with_stdout("list-transports", "async");
@@ -275,13 +275,18 @@ fn rollback_deploys_previous_image_without_migrations() {
         st.current = Some("demo-app-2".into());
     }
 
-    let mut engine = Engine::new(cfg.clone(), &runner, &fs, &clock, &reporter, &interrupt, state, opts(), model());
+    let mut engine = Engine::new(cfg.clone(), &runner, &fs, &clock, &reporter, &interrupt, state, opts(), model_with_cron());
     engine.rollback().unwrap();
 
     let calls = runner.display_calls();
+    let black = "docker compose -p demo --env-file /dev/null -f base.yml -f dcd-image-override.prod.yml run -d --name demo-app-5000 --use-aliases --no-deps app";
+    let idx = |needle: &str| calls.iter().position(|c| c.contains(needle)).unwrap_or(usize::MAX);
     assert!(calls.iter().any(|c| c == "docker pull reg:app-old"));
-    assert!(calls.iter().any(|c| c == "docker compose -p demo --env-file /dev/null -f base.yml -f dcd-image-override.prod.yml run -d --name demo-app-5000 --use-aliases --no-deps app"));
+    assert!(calls.iter().any(|c| c == black));
     assert!(!calls.iter().any(|c| c.contains("migrate"))); // INV-5: no migrations on rollback
+    let cron = idx("--wait-timeout 120 cron");
+    assert!(cron != usize::MAX, "rollback still reconciles an after_migrate service: {calls:#?}");
+    assert!(cron < idx(black), "before the rolled-back release starts");
 
     let state = engine.into_state();
     let prod = state.stage("prod").unwrap();
@@ -818,6 +823,55 @@ fn infra_drains_workers_before_recreating_db_and_waits_after() {
     let wait = idx("sh -c pg_isready");
     assert!(stop < recreate, "worker drain must precede DB recreate");
     assert!(recreate < wait, "wait gate must follow recreate");
+}
+
+fn cfg_with_after_migrate_cron() -> config::Config {
+    let src = cfg_src().replace(
+        "  nginx:\n    recreate: never\n",
+        "  nginx:\n    recreate: never\n  cron:\n    after_migrate: true\n",
+    );
+    config::load(&src, Some("prod"), &[], &HashMap::new()).unwrap()
+}
+
+fn model_with_cron() -> crate::compose::ComposeModel {
+    crate::compose::ComposeModel::from_json(
+        br#"{"services":{
+            "app":{"image":"reg:app-1","restart":"unless-stopped"},
+            "worker":{"image":"reg:app-1","restart":"unless-stopped"},
+            "cron":{"image":"reg:app-1","container_name":"demo-cron","healthcheck":{"test":["CMD","true"]}},
+            "postgres":{"image":"reg:db-1","container_name":"demo-postgres"},
+            "nginx":{"container_name":"demo-nginx"}
+        }}"#,
+    )
+    .unwrap()
+}
+
+#[test]
+fn after_migrate_services_start_once_migrate_before_has_run() {
+    let cfg = cfg_with_after_migrate_cron();
+    let model = model_with_cron();
+    let runner = RecordingRunner::new()
+        .with_stdout("inspect demo-postgres", "reg:db-1")
+        .with_stdout("inspect demo-cron", "reg:app-OLD")
+        .with_stdout("list-transports", "async");
+    let fs = MemoryFs::new();
+    let clock = FixedClock(9100);
+    let reporter = Reporter::capture(Mode::Plain);
+    let interrupt = Interrupt::inert();
+    let mut engine = Engine::new(cfg, &runner, &fs, &clock, &reporter, &interrupt, State::default(), opts(), model);
+    engine.deploy().unwrap();
+
+    let calls = runner.display_calls();
+    let idx = |needle: &str| calls.iter().position(|c| c.contains(needle)).unwrap_or(usize::MAX);
+    let postgres = idx("--wait-timeout 120 postgres");
+    let migrate = idx("--entrypoint migrate app before");
+    let cron = idx("up -d --wait --wait-timeout 120 cron");
+    let black = idx("--name demo-app-9100");
+    assert!(cron != usize::MAX, "cron is recreated: {calls:#?}");
+    assert!(black != usize::MAX, "the new release starts: {calls:#?}");
+    assert!(postgres < migrate, "plain services still start before the migration");
+    assert!(migrate < cron, "an after_migrate service starts only once migrate:before has run");
+    assert!(cron < black, "and before the new release starts");
 }
 
 #[test]

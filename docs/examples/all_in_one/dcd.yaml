@@ -148,6 +148,8 @@ services:                                      # default: {} (none)
   postgres:
     recreate: on-image-change                  # on-image-change | always | never  (default: on-image-change)
     on_recreate_drain_workers: true            # stop workers before recreating this  (default: false)
+    after_migrate: false                       # true = start after migrate:before, for a service that
+                                               #   runs the app's code (cron, scheduler)  (default: false)
   cache:
     recreate: never
     wait:                                      # readiness override for a service with no compose healthcheck
@@ -209,8 +211,8 @@ plugins: [plugins/app.lua]  # default: none
 # ── hooks: zero-Lua actions wired into the pipeline ──────────────────────────
 # Run shell / docker actions before or after any step. The steps, in order, are:
 #   sync · preflight · ensure_upstream · pull · infra · migrate:before ·
-#   start:black · healthcheck · cutover · drain:red · migrate:after · workers ·
-#   finalize
+#   infra:after_migrate · start:black · healthcheck · cutover · drain:red ·
+#   migrate:after · workers · finalize
 # A slot key is `before_<step>` or `after_<step>`, with ':' written as '_'
 # (e.g. after_healthcheck, before_migrate_before). Any other key is REFUSED at load:
 # nothing looks it up, so it would sit in the file looking wired and never run.

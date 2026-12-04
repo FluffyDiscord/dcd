@@ -133,8 +133,9 @@ else is an error at load.
 | `preflight` | Check the networks exist, create the `directories:` entries, remove containers left by earlier deploys. |
 | `ensure_upstream` | Point the router at the fallback if the current container is dead or the upstream file is missing. Runs before `infra` so a restarted router never points at a container that is gone. |
 | `pull` | Record every image tag in the state file, then pull. Recording first means a failed deploy's images can still be cleaned up later. |
-| `infra` | Start or recreate the supporting services — database, router, cache — and wait for their health checks. |
+| `infra` | Start or recreate the supporting services — database, router, cache — and wait for their health checks. Skipped if there are none. |
 | `migrate:before` | Run the pre-deploy migration in a throwaway container. Skipped if you set none. |
+| `infra:after_migrate` | Start or recreate the services marked `after_migrate: true`, such as a cron container running the app's code, and wait for their health checks. Skipped if none are marked. |
 | `start:black` | Create the new container and apply its restart policy. |
 | `healthcheck` | Poll the new container until its health check passes. If it never does, remove it and leave the old one serving. |
 | `cutover` | Write the new container into the upstream file and reload the router. **Past this point there is no automatic way back.** |

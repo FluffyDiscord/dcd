@@ -99,6 +99,9 @@ pub struct ServicePolicy {
     pub recreate: Recreate,
     #[serde(default)]
     pub on_recreate_drain_workers: bool,
+    /// Start after `release.migrate.before`, for services that run the release's code.
+    #[serde(default)]
+    pub after_migrate: bool,
     /// Overrides the compose healthcheck as the readiness gate.
     #[serde(default)]
     pub wait: Option<WaitGate>,

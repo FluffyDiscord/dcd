@@ -1313,6 +1313,7 @@ cutover:
 # services:
 #   postgres: { on_recreate_drain_workers: true }
 #   valkey: { recreate: never }
+#   cron: { after_migrate: true }   # runs the app's code: start after migrate:before
 
 # workers:
 #   service: worker

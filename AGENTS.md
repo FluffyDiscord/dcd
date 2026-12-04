@@ -84,6 +84,7 @@ cutover:
 services:                  # POLICY ONLY — identity comes from compose. Optional.
   postgres: { on_recreate_drain_workers: true }
   cache: { recreate: never, wait: { cmd: 'redis-cli ping' } }
+  cron: { after_migrate: true }   # runs the app's code → starts after migrate:before
 
 workers:                   # optional
   service: worker          # ONE compose service; must NOT be release.service
@@ -246,6 +247,10 @@ is expanded everywhere afterwards, so `{project}-foo` namespaces per stage.
   service label, not name).
 - **`recreate`** decides side-container churn: `on-image-change` (default), `always`, `never`.
   Use `never` for anything whose image is pinned in compose.
+- **`after_migrate: true` on a side service that runs the app's code** (cron, a scheduler, a
+  long-running console command). `infra` starts side services *before* `migrate:before`, so
+  without it the new code meets the old schema and crashes on a missing column, failing the
+  deploy. With it, the service starts in `infra:after_migrate`, right after the migration.
 - **`--image <service>=<ref>`** is the CI override; it pins that service's image in a generated
   override file, which is also how rollback replays an exact image. **`--set <path>=<value>`**
   overrides any existing scalar path (a *new* path is an error).

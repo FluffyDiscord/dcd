@@ -262,8 +262,9 @@ to <target> lost after <step>; the target's state may lag — run dcd status <st
 | 1 | `preflight` | ensure network; mkdir+chown dirs; **reap orphan `{prefix}-*` containers** | pre-cutover (red live) |
 | 2 | `ensure_upstream` | if `state.current` not running → write `fallback_backend` to upstream file (INV-9) | pre-cutover |
 | 3 | `pull` | `docker pull` app + every managed-service image | pre-cutover |
-| 4 | `infra` | reconcile managed services **in declared order** (conditional recreate; if a recreated service has `on_recreate_drain_workers`, drain workers first via discovery, set `drained`); then run all `wait` gates | pre-cutover |
+| 4 | `infra` | reconcile managed services without `after_migrate` **in declared order**, skipped when none (conditional recreate; if a recreated service has `on_recreate_drain_workers`, drain workers first via discovery, set `drained`); then run all `wait` gates | pre-cutover |
 | 5 | `migrate:before` | run `release.migrate.before` in a throwaway `docker run --rm` app container | pre-cutover |
+| 5a | `infra:after_migrate` | `infra`'s reconcile + waits for the services with `after_migrate: true` only (`infra` skips them); skipped when none | pre-cutover |
 | 6 | `start:black` | `docker run -d` the black container | pre-cutover |
 | 7 | `healthcheck` | poll `release.healthcheck` against the black **container name** until pass or `retries` exhausted | pre-cutover (last safe point) |
 | 8 | *(hook slot)* | e.g. a centrifugo config push — `after_healthcheck` YAML hook | pre-cutover |
@@ -287,7 +288,7 @@ Tasks 5, 11, 12 are **skipped** (logged) when their config is absent.
 | 2 | verify images | target's app (+ managed) images exist locally or are re-pullable; else error early with the missing tag (INV-6) |
 | 3 | confirm | print {from → to, images, age, whether target ran migrations}; require `--yes` when non-interactive |
 | 3.5 | pin + `sync` | write `dcd-image-override.{stage}.yml` from the target release's recorded `images` map, then run `sync` (§7.0). **This is what makes rollback deterministic**: without the pin, the compose file's `image: ${REGISTRY}:${APP_TAG}` would resolve to whatever the environment says *now* (§5.5) |
-| 4 | `preflight` → `ensure_upstream` → `pull` → `infra` → `start:black` | spin a fresh black from the **target** images. Note `infra` is included, so managed services are reconciled from the **current** compose files — rollback replays the previous release's *images*, never its container *spec* (OQ-5) |
+| 4 | `preflight` → `ensure_upstream` → `pull` → `infra` → `infra:after_migrate` → `start:black` | spin a fresh black from the **target** images. Note `infra` is included, so managed services are reconciled from the **current** compose files — rollback replays the previous release's *images*, never its container *spec* (OQ-5) |
 | 5 | `healthcheck` → `cutover` | same gates as deploy; record `cutover_pending` at reload=0 |
 | 6 | `drain:red` + `workers` | drain the rolled-back-from release; restart workers on the target image |
 | 7 | finalize | flip the **fresh black** (recorded `cutover_pending` at step 5) → `active` and set `current` = fresh black; mark the rolled-back-from **serving** release → `rolled_back`; the **target** stays `superseded` (it was only the image source); record a history entry `{from: serving, to: fresh-black, source: target, reason}`. *Same shape as deploy finalize — the serving record is always the fresh black, never the image-source target.* |
@@ -414,6 +415,7 @@ cutover:
 services:                              # POLICY ONLY. Identity (container name, image, readiness) is DERIVED
   postgres: { on_recreate_drain_workers: true }  # from compose; declare only what compose cannot say.
   valkey:   { recreate: never }                  # recreate: on-image-change (default) | always | never
+  cron:     { after_migrate: true }              # runs the app's code; reconciled in infra:after_migrate (default: false)
   # nginx:  { wait: { cmd: '...' } }             # optional readiness override; compose's own healthcheck
                                                  # + `compose up -d --wait` is the default gate
 
@@ -821,7 +823,7 @@ unless an action explicitly asks for `sh -c`.
 **Consequence — the deploying machine needs `docker` with the compose plugin**, in addition to `ssh`. A CI runner that builds and pushes the images already has it. Only *resolution* is local; every `up`/`run`/`pull`/`inspect` executes on the target. The two can disagree about one thing only — relative bind-mount sources, which compose resolves against the client's project directory — which is exactly what the `check` warning above covers.
 
 **Step order (v2 adds `sync` at the head):**
-`sync · preflight · ensure_upstream · pull · infra · migrate:before · start:black · healthcheck · cutover · drain:red · migrate:after · workers · finalize`
+`sync · preflight · ensure_upstream · pull · infra · migrate:before · infra:after_migrate · start:black · healthcheck · cutover · drain:red · migrate:after · workers · finalize`
 
 ### 7.0 `sync` (new in v2)
 - **Bullet 1 always runs, local or remote.** The remaining bullets are skipped when `ssh:` is absent — the files are already where they need to be.
@@ -858,6 +860,7 @@ unless an action explicitly asks for `sh -c`.
   - `recreate: on-image-change` → if current≠desired: if `on_recreate_drain_workers` and not yet `drained` → **worker drain** (§7.9), set `drained`; then `compose up -d {service}`; else `compose up -d --no-recreate {service}`.
 - Readiness: `compose up -d --wait --wait-timeout {getWaitTimeoutSeconds()=120} {services…}` uses the services' own compose `healthcheck:` blocks as the gate. A `services.<name>.wait` override falls back to the v1 poll (`docker exec {container} sh -c '{cmd}'` *(Read)* each `interval` up to `retries`).
 - **Ordering contract (tested):** worker drain (if any) precedes the first recreate; readiness gates run after all recreates.
+- **`after_migrate: true` services are not reconciled here** but in `infra:after_migrate`, right after `migrate:before` (rollback runs it right after `infra`). They run the release's code, such as a cron container, so starting them before the migration hands new code the old schema. Same recreate, drain and wait rules; the step is skipped when no service sets the flag.
 
 ### 7.5 `migrate:before`
 - Skip if unset. `compose run --rm -T --no-deps --entrypoint {command[0]} {release.service} {command[1..]}` *(Mutate)* — argv passed directly, no `sh -c`. `-T` is mandatory (§5.2 delivery note).

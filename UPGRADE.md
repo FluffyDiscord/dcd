@@ -3,6 +3,27 @@
 Each section lists what changed and what you have to do. If a section says "nothing to do",
 upgrade and move on.
 
+## 2.1.0 → 2.2.0
+
+**Mark side services that run your app's code `after_migrate: true`.** Without it, they keep
+starting before `migrate:before`: new code meets the old schema, can crash on a missing
+column and fail the deploy.
+
+```diff
+ services:
+   postgres: { on_recreate_drain_workers: true }
+-  cron: {}
++  cron: { after_migrate: true }
+```
+
+- Marked services start in the new `infra:after_migrate` step, right after `migrate:before`.
+  Rollback starts them right after `infra`.
+- Unmarked services keep their order.
+- The new step has its own hook slots, `before_infra_after_migrate` and
+  `after_infra_after_migrate`.
+- dcd 2.1.x refuses a config that uses the key (*unknown field*). Upgrade every machine that
+  deploys the project first.
+
 ## 2.0.2 → 2.1.0
 
 **Nothing to do.** New optional key, `workers.replicas`: run more than one container for a

@@ -39,7 +39,7 @@ first two; `e2e_ssh` is developer-machine-only.
 - `src/config/` — typed schema (`Config`), load → merge stage → interpolate → `--set` → validate
 - `src/compose.rs` — the resolved compose model (`docker compose config`), the source of every container fact
 - `src/ssh.rs` — the ssh invocation (`-- sh`, script on stdin), POSIX quoting, option baseline, ControlMaster
-- `src/engine.rs` — the fixed red-black recipe: 13 steps + `before_`/`after_` hook slots
+- `src/engine.rs` — the fixed red-black recipe: 14 steps + `before_`/`after_` hook slots
 - `src/docker.rs` — pure `docker`/`compose` argv builders (every command unit-asserted)
 - `src/effects/` — the test seam (`CommandRunner`/`FileSystem`/`Clock`), local and ssh impls; the whole deploy runs with zero Docker
 - `src/lua.rs` — the plugin host; `ctx.cfg` / `ctx.state` are live-mutable and read back into the engine

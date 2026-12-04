@@ -25,6 +25,7 @@ pub const DEPLOY_STEPS: &[&str] = &[
     "pull",
     "infra",
     "migrate:before",
+    "infra:after_migrate",
     "start:black",
     "healthcheck",
     "cutover",
@@ -40,6 +41,7 @@ const ROLLBACK_STEPS: &[&str] = &[
     "ensure_upstream",
     "pull",
     "infra",
+    "infra:after_migrate",
     "start:black",
     "healthcheck",
     "cutover",
@@ -47,6 +49,9 @@ const ROLLBACK_STEPS: &[&str] = &[
     "workers",
     "finalize",
 ];
+
+const AFTER_MIGRATE_OFF: bool = false;
+const AFTER_MIGRATE_ON: bool = true;
 
 // `workers` runs `compose run` against the uploaded files, so resume syncs first.
 const RESUME_STEPS: &[&str] = &["sync", "drain:red", "migrate:after", "workers", "finalize"];
@@ -619,8 +624,9 @@ impl<'a> Engine<'a> {
             "preflight" => self.preflight(),
             "ensure_upstream" => self.ensure_upstream(),
             "pull" => self.pull(),
-            "infra" => self.infra(),
+            "infra" => self.reconcile_services(AFTER_MIGRATE_OFF),
             "migrate:before" => self.migrate_before(),
+            "infra:after_migrate" => self.reconcile_services(AFTER_MIGRATE_ON),
             "start:black" => self.start_black(),
             "healthcheck" => self.healthcheck(),
             "cutover" => self.cutover(),
@@ -845,9 +851,20 @@ impl<'a> Engine<'a> {
         120
     }
 
-    fn infra(&mut self) -> Result<Outcome> {
+    /// Reconciles the managed services whose `after_migrate` flag equals `after_migrate`.
+    fn reconcile_services(&mut self, after_migrate: bool) -> Result<Outcome> {
         let wait_timeout = Engine::wait_timeout_seconds().to_string();
-        let services: Vec<String> = self.cfg.services.keys().cloned().collect();
+        let services: Vec<String> = self
+            .cfg
+            .services
+            .iter()
+            .filter(|(_, policy)| policy.after_migrate == after_migrate)
+            .map(|(name, _)| name.clone())
+            .collect();
+        if services.is_empty() {
+            return Ok(Outcome::Skipped);
+        }
+
         for name in &services {
             let policy = self.cfg.services[name].clone();
             let container = self.container_of(name)?;

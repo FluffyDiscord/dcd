@@ -62,7 +62,8 @@ services:
   mariadb: {}
   meilisearch:
     recreate: never
-  scheduler: {}
+  scheduler:                    # runs the app image, so it starts once migrate:before
+    after_migrate: true         # has run and never meets the old schema
 
 stages:
   # deploy_root comes from $DEPLOY_ROOT (CI sets it per job). `project` is pinned per stage,
