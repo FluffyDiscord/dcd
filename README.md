@@ -225,7 +225,7 @@ an Alpine flavour. The binary is statically linked, so either flavour can be cop
 CI image that runs your deploy — dcd runs there, not on the server:
 
 ```dockerfile
-COPY --from=ghcr.io/fluffydiscord/dcd:2.1.0 /usr/local/bin/dcd /usr/local/bin/dcd
+COPY --from=ghcr.io/fluffydiscord/dcd:2.2.0 /usr/local/bin/dcd /usr/local/bin/dcd
 ```
 
 **Pin an exact version.** A version tag is immutable and names one release. No `2.0` tag is
@@ -233,15 +233,15 @@ published — a partial version can only ever move you onto a build you did not 
 
 | Tag | What it points at |
 |-----|-------------------|
-| `2.1.0` | Debian-slim, release `v2.1.0` |
-| `2.1.0-alpine` | Alpine, the same release |
+| `2.2.0` | Debian-slim, release `v2.2.0` |
+| `2.2.0-alpine` | Alpine, the same release |
 | `latest` | Debian-slim, the current tip of `master` |
 | `latest-alpine` | Alpine, the same build |
 
 Publish a release by tagging it:
 
 ```bash
-git tag v2.1.0 && git push origin v2.1.0
+git tag v2.2.0 && git push origin v2.2.0
 ```
 
 > **`latest` is not a release. Do not deploy it.** It is rebuilt on every push to `master`, so
